@@ -1,0 +1,2012 @@
+<!DOCTYPE html>
+<html lang="it"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Venus in Furs — Stage Plot &amp; Channel List Interattivo</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', "Helvetica Neue", Helvetica, Arial, sans-serif;
+      background-color: #18181b;
+      color: #111827;
+    }
+
+    /* Foglio A4 centrale in stile StagePlotPro */
+    .rider-sheet {
+      width: 100%;
+      max-width: 960px;
+      background: #ffffff;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      border-radius: 6px;
+      padding: 28px 32px;
+      margin: 0 auto;
+    }
+
+    /* Riquadro palco StagePlotPro */
+    .stage-container {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 8.6;
+      min-height: 410px;
+      background-color: #ffffff;
+      border: 3.5px solid #000000;
+      user-select: none;
+      overflow: hidden;
+      background-image: radial-gradient(#e5e7eb 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+
+    /* Elementi trascinabili sul palco */
+    .stage-item {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      cursor: grab;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1.5px solid transparent;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
+      touch-action: none;
+      z-index: 10;
+    }
+
+    .stage-item:hover {
+      border-color: rgba(59, 130, 246, 0.45);
+      background-color: rgba(239, 246, 255, 0.45);
+    }
+
+    .stage-item.selected {
+      border-color: #2563eb;
+      background-color: rgba(219, 234, 254, 0.55);
+      z-index: 30;
+    }
+
+    .stage-item:active {
+      cursor: grabbing;
+    }
+
+    .stage-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #000000;
+      text-align: center;
+      line-height: 1.15;
+      margin-top: 3px;
+      white-space: nowrap;
+      background: rgba(255, 255, 255, 0.85);
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+
+    /* Tabelle stile StagePlotPro */
+    .spp-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      color: #000000;
+    }
+
+    .spp-table thead th {
+      background-color: #e4e4e7;
+      color: #000000;
+      font-weight: 700;
+      text-align: left;
+      padding: 6px 8px;
+      border-top: 1.5px solid #52525b;
+      border-bottom: 1.5px solid #52525b;
+    }
+
+    .spp-table tbody td {
+      padding: 4.5px 8px;
+      border-bottom: 1px solid #d4d4d8;
+      vertical-align: middle;
+    }
+
+    .spp-table tbody tr:nth-child(even) {
+      background-color: #f4f4f5;
+    }
+
+    .spp-table tbody tr:hover {
+      background-color: #eff6ff;
+    }
+
+    .editable-cell {
+      outline: none;
+      border-radius: 3px;
+      padding: 1px 3px;
+      min-width: 24px;
+      display: inline-block;
+      width: 100%;
+    }
+
+    .editable-cell:focus {
+      background-color: #dbeafe;
+      box-shadow: 0 0 0 1.5px #2563eb;
+    }
+
+    /* Regole di stampa A4 pulite */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 8mm 10mm;
+      }
+      body {
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .rider-sheet {
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        padding: 0 !important;
+        max-width: 100% !important;
+        width: 100% !important;
+      }
+      .stage-container {
+        background-image: none !important;
+        border: 3px solid #000000 !important;
+        min-height: 360px !important;
+        aspect-ratio: 16 / 7.8 !important;
+      }
+      .stage-item {
+        border-color: transparent !important;
+        background-color: transparent !important;
+      }
+      .spp-table {
+        font-size: 9.5pt !important;
+      }
+      .spp-table thead th,
+      .spp-table tbody td {
+        padding: 2.5px 6px !important;
+      }
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.sticky{position:sticky}.bottom-0\.5{bottom:0.125rem}.bottom-4{bottom:1rem}.bottom-5{bottom:1.25rem}.left-0{left:0px}.left-1\/2{left:50%}.right-0{right:0px}.right-5{right:1.25rem}.top-0{top:0px}.top-1\.5{top:0.375rem}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-1\.5{margin-bottom:0.375rem}.mb-3{margin-bottom:0.75rem}.mr-1{margin-right:0.25rem}.mt-5{margin-top:1.25rem}.flex{display:flex}.hidden{display:none}.h-3\.5{height:0.875rem}.h-8{height:2rem}.w-3\.5{width:0.875rem}.w-44{width:11rem}.w-8{width:2rem}.max-w-6xl{max-width:72rem}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.items-baseline{align-items:baseline}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.overflow-x-auto{overflow-x:auto}.rounded{border-radius:0.25rem}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-black{--tw-border-opacity:1;border-color:rgb(0 0 0 / var(--tw-border-opacity, 1))}.border-blue-800\/80{border-color:rgb(30 64 175 / 0.8)}.border-zinc-200{--tw-border-opacity:1;border-color:rgb(228 228 231 / var(--tw-border-opacity, 1))}.border-zinc-300{--tw-border-opacity:1;border-color:rgb(212 212 216 / var(--tw-border-opacity, 1))}.border-zinc-700{--tw-border-opacity:1;border-color:rgb(63 63 70 / var(--tw-border-opacity, 1))}.border-zinc-800{--tw-border-opacity:1;border-color:rgb(39 39 42 / var(--tw-border-opacity, 1))}.bg-blue-600{--tw-bg-opacity:1;background-color:rgb(37 99 235 / var(--tw-bg-opacity, 1))}.bg-blue-950\/70{background-color:rgb(23 37 84 / 0.7)}.bg-red-600{--tw-bg-opacity:1;background-color:rgb(220 38 38 / var(--tw-bg-opacity, 1))}.bg-red-700{--tw-bg-opacity:1;background-color:rgb(185 28 28 / var(--tw-bg-opacity, 1))}.bg-zinc-100{--tw-bg-opacity:1;background-color:rgb(244 244 245 / var(--tw-bg-opacity, 1))}.bg-zinc-800{--tw-bg-opacity:1;background-color:rgb(39 39 42 / var(--tw-bg-opacity, 1))}.bg-zinc-900{--tw-bg-opacity:1;background-color:rgb(24 24 27 / var(--tw-bg-opacity, 1))}.bg-zinc-950\/90{background-color:rgb(9 9 11 / 0.9)}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.pb-12{padding-bottom:3rem}.pt-2{padding-top:0.5rem}.pt-6{padding-top:1.5rem}.text-center{text-align:center}.text-right{text-align:right}.text-\[10\.5px\]{font-size:10.5px}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-tight{line-height:1.25}.tracking-\[0\.2em\]{letter-spacing:0.2em}.tracking-tight{letter-spacing:-0.025em}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.text-black{--tw-text-opacity:1;color:rgb(0 0 0 / var(--tw-text-opacity, 1))}.text-blue-200{--tw-text-opacity:1;color:rgb(191 219 254 / var(--tw-text-opacity, 1))}.text-red-300{--tw-text-opacity:1;color:rgb(252 165 165 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-zinc-100{--tw-text-opacity:1;color:rgb(244 244 245 / var(--tw-text-opacity, 1))}.text-zinc-200{--tw-text-opacity:1;color:rgb(228 228 231 / var(--tw-text-opacity, 1))}.text-zinc-400{--tw-text-opacity:1;color:rgb(161 161 170 / var(--tw-text-opacity, 1))}.text-zinc-500{--tw-text-opacity:1;color:rgb(113 113 122 / var(--tw-text-opacity, 1))}.text-zinc-600{--tw-text-opacity:1;color:rgb(82 82 91 / var(--tw-text-opacity, 1))}.text-zinc-800{--tw-text-opacity:1;color:rgb(39 39 42 / var(--tw-text-opacity, 1))}.shadow{--tw-shadow:0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color), 0 1px 2px -1px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.outline-none{outline:2px solid transparent;outline-offset:2px}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:bg-blue-500:hover{--tw-bg-opacity:1;background-color:rgb(59 130 246 / var(--tw-bg-opacity, 1))}.hover\:bg-red-500:hover{--tw-bg-opacity:1;background-color:rgb(239 68 68 / var(--tw-bg-opacity, 1))}.hover\:bg-red-950\/60:hover{background-color:rgb(69 10 10 / 0.6)}.hover\:bg-zinc-200:hover{--tw-bg-opacity:1;background-color:rgb(228 228 231 / var(--tw-bg-opacity, 1))}.hover\:bg-zinc-700:hover{--tw-bg-opacity:1;background-color:rgb(63 63 70 / var(--tw-bg-opacity, 1))}.hover\:text-red-600:hover{--tw-text-opacity:1;color:rgb(220 38 38 / var(--tw-text-opacity, 1))}.focus\:border-blue-400:focus{--tw-border-opacity:1;border-color:rgb(96 165 250 / var(--tw-border-opacity, 1))}.focus\:bg-blue-50:focus{--tw-bg-opacity:1;background-color:rgb(239 246 255 / var(--tw-bg-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}@media (min-width: 640px){.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}}</style></head>
+<body class="pb-12">
+
+  <!-- BARRA STRUMENTI SUPERIORE (Nascosta in stampa) -->
+  <header class="no-print sticky top-0 z-50 bg-zinc-900 border-b border-zinc-800 text-zinc-100 shadow-lg">
+    <div class="max-w-6xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-red-700 flex items-center justify-center font-bold text-white shadow">VF</div>
+        <div>
+          <h1 class="text-sm font-bold tracking-wide text-white leading-tight">StagePlot Editor — Venus in Furs</h1>
+          <p class="text-[11px] text-zinc-400">Trascina gli elementi sul palco • Doppio clic per rinominare • Clicca sulle celle per modificare</p>
+        </div>
+      </div>
+
+      <!-- Pulsanti Azione Principali -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button onclick="downloadStandaloneHTML()" class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 border border-zinc-700 transition flex items-center gap-1.5" title="Scarica una copia HTML completa con tutte le tue modifiche">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+          Salva HTML
+        </button>
+
+        <button onclick="exportJSON()" class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 border border-zinc-700 transition" title="Esporta file JSON di backup">
+          Esporta JSON
+        </button>
+
+        <label class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 border border-zinc-700 transition cursor-pointer" title="Carica un progetto JSON salvato">
+          Importa JSON
+          <input type="file" accept=".json" onchange="importJSON(event)" class="hidden">
+        </label>
+
+        <button onclick="resetToDefault()" class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-red-950/60 text-xs font-medium text-red-300 border border-zinc-700 transition" title="Ripristina la configurazione originale">
+          Ripristina
+        </button>
+
+        <button onclick="window.print()" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow transition flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
+          Stampa / Salva PDF
+        </button>
+      </div>
+    </div>
+
+    <!-- PALETTE AGGIUNGI ELEMENTI AL PALCO & INSPECTOR SELEZIONE -->
+    <div class="bg-zinc-950/90 border-t border-zinc-800 px-4 py-2">
+      <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mr-1">Aggiungi al palco:</span>
+          <button onclick="addStageItem('amp', 'AMPLI GTR')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Ampli</button>
+          <button onclick="addStageItem('drums', 'DRUMS')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Batteria</button>
+          <button onclick="addStageItem('keys', 'KEYS (STEREO)')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Tastiera</button>
+          <button onclick="addStageItem('sg', 'GTR SG')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Gibson SG</button>
+          <button onclick="addStageItem('guitar', 'GTR / BASS')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Chitarra/Basso</button>
+          <button onclick="addStageItem('acoustic', 'ACOUSTIC GTR')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Acustica</button>
+          <button onclick="addStageItem('mic', 'VOX')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Mic Voce</button>
+          <button onclick="addStageItem('monitor', 'MONITOR')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ Monitor</button>
+          <button onclick="addStageItem('iem', 'IEM')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ IEM</button>
+          <button onclick="addStageItem('di', 'D.I.')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ D.I. Box</button>
+          <button onclick="addStageItem('power', '220V')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700">+ 220V</button>
+        </div>
+
+        <!-- Controlli elemento selezionato -->
+        <div id="selectionBar" class="hidden flex items-center gap-2 bg-blue-950/70 border border-blue-800/80 px-2.5 py-1 rounded-lg">
+          <span class="text-[11px] text-blue-200 font-medium">Selezionato:</span>
+          <input id="selectedLabelInput" type="text" oninput="updateSelectedLabel(this.value)" class="bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-xs text-white focus:outline-none focus:border-blue-400 w-44">
+          <button onclick="deleteSelectedItem()" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold">Elimina</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- NOTIFICA TOAST -->
+  <div id="toast" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white border border-zinc-700 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-medium transition-opacity"></div>
+
+  <!-- AREA FOGLIO RIDER A4 -->
+  <main class="px-3 sm:px-6 pt-6">
+    <div class="rider-sheet">
+
+      <!-- INTESTAZIONE BAND -->
+      <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <div>
+          <h2 id="riderTitle" contenteditable="true" oninput="saveState()" class="text-xl font-bold tracking-tight text-black outline-none focus:bg-blue-50 px-1 rounded">VENUS IN FURS — STAGE PLOT &amp; CHANNEL LIST</h2>
+          <p id="riderSubtitle" contenteditable="true" oninput="saveState()" class="text-xs text-zinc-600 outline-none focus:bg-blue-50 px-1 rounded">Technical Rider • Vista dal Pubblico • 18 Ch Input / 4 Aux Monitor Sends</p>
+        </div>
+        <div class="text-right text-[11px] text-zinc-500">
+          <span class="font-semibold text-zinc-800">StagePlotPro Layout</span>
+        </div>
+      </div>
+
+      <!-- AREA STAGE PLOT INTERATTIVA -->
+      <div id="stageCanvas" class="stage-container" onclick="deselectAll(event)">
+        <div class="absolute top-1.5 left-1/2 -translate-x-1/2 text-[10px] tracking-[0.2em] text-zinc-400 font-semibold pointer-events-none">BACK OF STAGE</div>
+        <div class="absolute bottom-4 left-0 right-0 border-b border-black pointer-events-none"></div>
+        <div class="absolute bottom-0.5 left-1/2 -translate-x-1/2 text-[10px] tracking-[0.2em] text-zinc-600 font-semibold pointer-events-none">FRONT OF STAGE (AUDIENCE)</div>
+        <!-- Gli elementi vengono renderizzati via JS -->
+      <div class="stage-item" data-id="st_1" style="left: 6%; top: 12%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_2" style="left: 12%; top: 18%;">
+          <div class="pointer-events-none">
+        <svg width="78" height="44" viewBox="0 0 86 46">
+          <rect x="2" y="6" width="64" height="32" rx="2" fill="#27272a" stroke="#000" stroke-width="1.4"></rect>
+          <rect x="6" y="10" width="56" height="6" fill="#52525b"></rect>
+          <rect x="24" y="2" width="20" height="4" rx="1" fill="#18181b" stroke="#52525b" stroke-width="0.9"></rect>
+          <!-- Asta microfono davanti -->
+          <line x1="77" y1="14" x2="77" y2="36" stroke="#000" stroke-width="1.8"></line>
+          <line x1="77" y1="36" x2="67" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="77" y1="36" x2="85" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="62" y1="22" x2="81" y2="12" stroke="#000" stroke-width="1.5"></line>
+        </svg></div>
+          <div class="stage-label">AMPLI GTR CLAUDIO</div>
+        </div><div class="stage-item" data-id="st_3" style="left: 35%; top: 20%;">
+          <div class="pointer-events-none">
+        <svg width="144" height="114" viewBox="0 0 160 128">
+          <!-- Rullante -->
+          <ellipse cx="48" cy="68" rx="17" ry="11" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"></ellipse>
+          <path d="M31,68 L31,79 A17,11 0 0,0 65,79 L65,68" fill="#d4b483" stroke="#18181b" stroke-width="1.3"></path>
+          <!-- Rack Tom -->
+          <ellipse cx="80" cy="46" rx="16" ry="10" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"></ellipse>
+          <path d="M64,46 L64,59 A16,10 0 0,0 96,59 L96,46" fill="#c89f65" stroke="#18181b" stroke-width="1.3"></path>
+          <!-- Floor Tom -->
+          <ellipse cx="116" cy="64" rx="19" ry="12" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"></ellipse>
+          <path d="M97,64 L97,86 A19,12 0 0,0 135,86 L135,64" fill="#c89f65" stroke="#18181b" stroke-width="1.3"></path>
+          <!-- Cassa -->
+          <path d="M56,84 L56,114 A26,16 0 0,0 108,114 L108,84" fill="#b88c52" stroke="#18181b" stroke-width="1.4"></path>
+          <ellipse cx="82" cy="114" rx="26" ry="15" fill="#18181b" stroke="#d4d4d8" stroke-width="2"></ellipse>
+          <!-- Piatti dorati -->
+          <ellipse cx="22" cy="54" rx="18" ry="8" fill="#d4af37" stroke="#785e10" stroke-width="1.1"></ellipse>
+          <line x1="22" y1="54" x2="22" y2="98" stroke="#3f3f46" stroke-width="1.4"></line>
+          <ellipse cx="38" cy="22" rx="22" ry="9.5" fill="#e5c14b" stroke="#785e10" stroke-width="1.1"></ellipse>
+          <line x1="38" y1="22" x2="44" y2="76" stroke="#3f3f46" stroke-width="1.4"></line>
+          <ellipse cx="138" cy="26" rx="24" ry="10" fill="#e5c14b" stroke="#785e10" stroke-width="1.1"></ellipse>
+          <line x1="138" y1="26" x2="132" y2="86" stroke="#3f3f46" stroke-width="1.4"></line>
+          <ellipse cx="124" cy="78" rx="20" ry="8.5" fill="#d4af37" stroke="#785e10" stroke-width="1.1"></ellipse>
+        </svg></div>
+          <div class="stage-label">DRUMS (CIANCIA)</div>
+        </div><div class="stage-item" data-id="st_4" style="left: 44.5%; top: 21%;">
+          <div class="pointer-events-none">
+        <svg width="20" height="30" viewBox="0 0 20 32">
+          <circle cx="10" cy="7" r="5.5" fill="#52525b" stroke="#000" stroke-width="1.2"></circle>
+          <polygon points="7,12 13,12 11.5,30 8.5,30" fill="#18181b"></polygon>
+        </svg></div>
+          <div class="stage-label">Vox Ciancia</div>
+        </div><div class="stage-item" data-id="st_5" style="left: 50.5%; top: 12%;">
+          <div class="pointer-events-none">
+        <svg width="54" height="28" viewBox="0 0 56 28">
+          <rect x="1" y="1" width="54" height="26" rx="3" fill="#18181b" stroke="#000" stroke-width="1.3"></rect>
+          <text x="28" y="17.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">IEM</text>
+        </svg></div>
+          <div class="stage-label">IEM (AUX 4)</div>
+        </div><div class="stage-item" data-id="st_6" style="left: 55.5%; top: 12%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_7" style="left: 66%; top: 18%;">
+          <div class="pointer-events-none">
+        <svg width="78" height="44" viewBox="0 0 86 46">
+          <rect x="2" y="6" width="64" height="32" rx="2" fill="#27272a" stroke="#000" stroke-width="1.4"></rect>
+          <rect x="6" y="10" width="56" height="6" fill="#52525b"></rect>
+          <rect x="24" y="2" width="20" height="4" rx="1" fill="#18181b" stroke="#52525b" stroke-width="0.9"></rect>
+          <!-- Asta microfono davanti -->
+          <line x1="77" y1="14" x2="77" y2="36" stroke="#000" stroke-width="1.8"></line>
+          <line x1="77" y1="36" x2="67" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="77" y1="36" x2="85" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="62" y1="22" x2="81" y2="12" stroke="#000" stroke-width="1.5"></line>
+        </svg></div>
+          <div class="stage-label">AMPLI GTR GIAN</div>
+        </div><div class="stage-item" data-id="st_8" style="left: 72%; top: 12%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_9" style="left: 87%; top: 18%;">
+          <div class="pointer-events-none">
+        <svg width="78" height="44" viewBox="0 0 86 46">
+          <rect x="2" y="6" width="64" height="32" rx="2" fill="#27272a" stroke="#000" stroke-width="1.4"></rect>
+          <rect x="6" y="10" width="56" height="6" fill="#52525b"></rect>
+          <rect x="24" y="2" width="20" height="4" rx="1" fill="#18181b" stroke="#52525b" stroke-width="0.9"></rect>
+          <!-- Asta microfono davanti -->
+          <line x1="77" y1="14" x2="77" y2="36" stroke="#000" stroke-width="1.8"></line>
+          <line x1="77" y1="36" x2="67" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="77" y1="36" x2="85" y2="44" stroke="#000" stroke-width="1.5"></line>
+          <line x1="62" y1="22" x2="81" y2="12" stroke="#000" stroke-width="1.5"></line>
+        </svg></div>
+          <div class="stage-label">AMPLI BASS ZORRO</div>
+        </div><div class="stage-item" data-id="st_10" style="left: 93%; top: 12%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_11" style="left: 58%; top: 44%;">
+          <div class="pointer-events-none">
+        <svg width="112" height="32" viewBox="0 0 120 32">
+          <rect x="1" y="1" width="118" height="30" rx="2.5" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.4"></rect>
+          <rect x="5" y="16" width="110" height="12" fill="#ffffff" stroke="#27272a" stroke-width="0.7"></rect>
+          <rect x="11" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="17" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="27" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="33" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="39" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="49" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="55" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="65" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="71" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="77" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="87" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="93" y="16" width="3" height="7" fill="#000"></rect>
+          <rect x="103" y="16" width="3" height="7" fill="#000"></rect>
+        </svg></div>
+          <div class="stage-label">KEYS (STEREO)</div>
+        </div><div class="stage-item" data-id="st_12" style="left: 50.5%; top: 43%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_13" style="left: 55.5%; top: 53%;">
+          <div class="pointer-events-none">
+        <svg width="30" height="20" viewBox="0 0 32 20">
+          <rect x="1" y="1" width="30" height="18" fill="#18181b" stroke="#000" stroke-width="1"></rect>
+          <text x="16" y="13.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">D.I.</text>
+        </svg></div>
+          <div class="stage-label">D.I. L</div>
+        </div><div class="stage-item" data-id="st_14" style="left: 60.5%; top: 53%;">
+          <div class="pointer-events-none">
+        <svg width="30" height="20" viewBox="0 0 32 20">
+          <rect x="1" y="1" width="30" height="18" fill="#18181b" stroke="#000" stroke-width="1"></rect>
+          <text x="16" y="13.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">D.I.</text>
+        </svg></div>
+          <div class="stage-label">D.I. R</div>
+        </div><div class="stage-item" data-id="st_15" style="left: 68.5%; top: 47%;">
+          <div class="pointer-events-none">
+        <svg width="50" height="50" viewBox="0 0 54 54">
+          <path d="M44,4 L48,0 L52,3 L47,8 L45,7 L29,25 C32,29 33,34 30,39 C27,44 21,45 17,48 C13,51 9,53 5,50 C1,47 0,41 3,36 C6,32 10,31 12,27 C14,23 14,19 18,17 C21,15 24,17 26,20 L42,3 Z" fill="#27272a"></path>
+          <circle cx="15" cy="39" r="2.3" fill="#ffffff"></circle>
+        </svg></div>
+          <div class="stage-label">GIAN (Vox / Gtr / Keys)</div>
+        </div><div class="stage-item" data-id="st_16" style="left: 74%; top: 46%;">
+          <div class="pointer-events-none">
+        <svg width="50" height="50" viewBox="0 0 54 54">
+          <path d="M44,4 L48,0 L52,3 L47,8 L45,7 L29,24 C34,28 35,34 32,39 C29,43 26,43 24,46 C22,50 16,54 10,52 C3,50 0,44 2,38 C4,32 9,30 12,27 C14,24 14,20 18,17 C21,15 24,17 26,20 L42,3 Z" fill="#b45309" stroke="#451a03" stroke-width="1.2"></path>
+          <circle cx="21" cy="33" r="4.3" fill="#291509"></circle>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_17" style="left: 78.5%; top: 52%;">
+          <div class="pointer-events-none">
+        <svg width="30" height="20" viewBox="0 0 32 20">
+          <rect x="1" y="1" width="30" height="18" fill="#18181b" stroke="#000" stroke-width="1"></rect>
+          <text x="16" y="13.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">D.I.</text>
+        </svg></div>
+          <div class="stage-label">D.I. AC</div>
+        </div><div class="stage-item" data-id="st_18" style="left: 71.5%; top: 41%;">
+          <div class="pointer-events-none">
+        <svg width="20" height="30" viewBox="0 0 20 32">
+          <circle cx="10" cy="7" r="5.5" fill="#52525b" stroke="#000" stroke-width="1.2"></circle>
+          <polygon points="7,12 13,12 11.5,30 8.5,30" fill="#18181b"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_19" style="left: 70%; top: 63%;">
+          <div class="pointer-events-none">
+        <svg width="68" height="34" viewBox="0 0 72 36">
+          <rect x="1" y="1" width="70" height="34" fill="#ffffff" stroke="#000" stroke-width="1.5"></rect>
+          <rect x="4" y="4" width="64" height="28" fill="none" stroke="#71717a" stroke-width="0.8"></rect>
+          <text x="36" y="21.5" fill="#000" font-size="9" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">MONITOR</text>
+        </svg></div>
+          <div class="stage-label">MON 3 (GIAN)</div>
+        </div><div class="stage-item" data-id="st_20" style="left: 14%; top: 68%;">
+          <div class="pointer-events-none">
+        <svg width="52" height="52" viewBox="0 0 56 56">
+          <polygon points="43,4 48,0 53,4 48,9 46,8 30,25 27,22" fill="#18181b"></polygon>
+          <path d="M27,22 C24,18 20,17 17,20 C19,23 18,26 15,27 C10,29 5,32 3,37 C1,42 3,48 8,51 C13,54 20,53 25,49 C29,46 31,41 32,37 C33,34 36,34 38,36 C41,33 40,28 36,26 L30,25 Z" fill="#991b1b" stroke="#000" stroke-width="1.2"></path>
+          <path d="M24,26 L31,32 C29,37 25,40 20,41 L17,34 Z" fill="#111111"></path>
+        </svg></div>
+          <div class="stage-label">CLAUDIO (Lead Vox / Gtr)</div>
+        </div><div class="stage-item" data-id="st_21" style="left: 20%; top: 66%;">
+          <div class="pointer-events-none">
+        <svg width="20" height="30" viewBox="0 0 20 32">
+          <circle cx="10" cy="7" r="5.5" fill="#52525b" stroke="#000" stroke-width="1.2"></circle>
+          <polygon points="7,12 13,12 11.5,30 8.5,30" fill="#18181b"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_22" style="left: 14%; top: 83%;">
+          <div class="pointer-events-none">
+        <svg width="68" height="34" viewBox="0 0 72 36">
+          <rect x="1" y="1" width="70" height="34" fill="#ffffff" stroke="#000" stroke-width="1.5"></rect>
+          <rect x="4" y="4" width="64" height="28" fill="none" stroke="#71717a" stroke-width="0.8"></rect>
+          <text x="36" y="21.5" fill="#000" font-size="9" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">MONITOR</text>
+        </svg></div>
+          <div class="stage-label">MON 1 (CLAUDIO)</div>
+        </div><div class="stage-item" data-id="st_23" style="left: 8%; top: 83%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_24" style="left: 86%; top: 68%;">
+          <div class="pointer-events-none">
+        <svg width="50" height="50" viewBox="0 0 54 54">
+          <path d="M44,4 L48,0 L52,3 L47,8 L45,7 L29,25 C32,29 33,34 30,39 C27,44 21,45 17,48 C13,51 9,53 5,50 C1,47 0,41 3,36 C6,32 10,31 12,27 C14,23 14,19 18,17 C21,15 24,17 26,20 L42,3 Z" fill="#27272a"></path>
+          <circle cx="15" cy="39" r="2.3" fill="#ffffff"></circle>
+        </svg></div>
+          <div class="stage-label">ZORRO (Bass / Vox)</div>
+        </div><div class="stage-item" data-id="st_25" style="left: 80%; top: 66%;">
+          <div class="pointer-events-none">
+        <svg width="20" height="30" viewBox="0 0 20 32">
+          <circle cx="10" cy="7" r="5.5" fill="#52525b" stroke="#000" stroke-width="1.2"></circle>
+          <polygon points="7,12 13,12 11.5,30 8.5,30" fill="#18181b"></polygon>
+        </svg></div>
+          
+        </div><div class="stage-item" data-id="st_26" style="left: 84%; top: 83%;">
+          <div class="pointer-events-none">
+        <svg width="68" height="34" viewBox="0 0 72 36">
+          <rect x="1" y="1" width="70" height="34" fill="#ffffff" stroke="#000" stroke-width="1.5"></rect>
+          <rect x="4" y="4" width="64" height="28" fill="none" stroke="#71717a" stroke-width="0.8"></rect>
+          <text x="36" y="21.5" fill="#000" font-size="9" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">MONITOR</text>
+        </svg></div>
+          <div class="stage-label">MON 2 (ZORRO)</div>
+        </div><div class="stage-item" data-id="st_27" style="left: 90%; top: 83%;">
+          <div class="pointer-events-none">
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"></polygon>
+        </svg></div>
+          
+        </div></div>
+
+      <!-- TABELLA CHANNEL LIST (INPUT) -->
+      <div class="mt-5">
+        <div class="flex items-center justify-between mb-1.5">
+          <h3 class="text-base font-bold text-black">Channel List (INPUT)</h3>
+          <button onclick="addInputRow()" class="no-print px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 text-xs font-semibold transition">+ Aggiungi Canale</button>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="spp-table">
+            <thead>
+              <tr>
+                <th style="width: 48px;">CH</th>
+                <th style="width: 24%;">Source</th>
+                <th style="width: 28%;">Mic / D.I.</th>
+                <th style="width: 22%;">Stand / Mount</th>
+                <th>Add. Info / Phantom</th>
+                <th class="no-print" style="width: 36px;"></th>
+              </tr>
+            </thead>
+            <tbody id="inputTableBody"><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(0, 'ch', this.innerText)">01</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(0, 'source', this.innerText)">Kick</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(0, 'mic', this.innerText)">Beyerdynamic TG D70d / Beta 52</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(0, 'stand', this.innerText)">Short Mic Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(0, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(0)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(1, 'ch', this.innerText)">02</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(1, 'source', this.innerText)">Snare Top</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(1, 'mic', this.innerText)">Shure SM57</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(1, 'stand', this.innerText)">Short Stand / Clip</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(1, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(1)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(2, 'ch', this.innerText)">03</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(2, 'source', this.innerText)">Snare Bottom</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(2, 'mic', this.innerText)">Shure SM57</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(2, 'stand', this.innerText)">Short Stand / Clip</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(2, 'info', this.innerText)">Phase Invert (Ø)</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(2)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(3, 'ch', this.innerText)">04</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(3, 'source', this.innerText)">Rack Tom</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(3, 'mic', this.innerText)">Sennheiser e604</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(3, 'stand', this.innerText)">Drum Clip</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(3, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(3)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(4, 'ch', this.innerText)">05</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(4, 'source', this.innerText)">Overhead L</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(4, 'mic', this.innerText)">Rode NT5</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(4, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(4, 'info', this.innerText)">+48V Phantom</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(4)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(5, 'ch', this.innerText)">06</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(5, 'source', this.innerText)">Overhead R</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(5, 'mic', this.innerText)">Rode NT5</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(5, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(5, 'info', this.innerText)">+48V Phantom</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(5)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(6, 'ch', this.innerText)">07</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(6, 'source', this.innerText)">Floor Tom</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(6, 'mic', this.innerText)">Sennheiser e604</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(6, 'stand', this.innerText)">Drum Clip</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(6, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(6)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(7, 'ch', this.innerText)">08</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(7, 'source', this.innerText)">Hi-Hat</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(7, 'mic', this.innerText)">Rode NT5 / SM57</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(7, 'stand', this.innerText)">Medium/Tall Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(7, 'info', this.innerText)">+48V (if condenser)</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(7)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(8, 'ch', this.innerText)">09</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(8, 'source', this.innerText)">Bass Amp (Zorro)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(8, 'mic', this.innerText)">Dynamic Mic (MD421 / Beta 52 / SM57)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(8, 'stand', this.innerText)">Short Mic Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(8, 'info', this.innerText)">No D.I. — 220V Power</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(8)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(9, 'ch', this.innerText)">10</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(9, 'source', this.innerText)">Gtr Amp (Claudio)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(9, 'mic', this.innerText)">Shure SM57</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(9, 'stand', this.innerText)">Short Mic Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(9, 'info', this.innerText)">220V Power</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(9)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(10, 'ch', this.innerText)">11</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(10, 'source', this.innerText)">Gtr Amp (Gian)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(10, 'mic', this.innerText)">Shure SM57 / MD421</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(10, 'stand', this.innerText)">Short Mic Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(10, 'info', this.innerText)">220V Power</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(10)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(11, 'ch', this.innerText)">12</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(11, 'source', this.innerText)">Keys L (Gian)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(11, 'mic', this.innerText)">Active/Passive D.I.</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(11, 'stand', this.innerText)">—</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(11, 'info', this.innerText)">Stereo L — 220V Power</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(11)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(12, 'ch', this.innerText)">13</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(12, 'source', this.innerText)">Keys R (Gian)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(12, 'mic', this.innerText)">Active/Passive D.I.</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(12, 'stand', this.innerText)">—</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(12, 'info', this.innerText)">Stereo R</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(12)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(13, 'ch', this.innerText)">14</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(13, 'source', this.innerText)">Acoustic Gtr (Gian)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(13, 'mic', this.innerText)">Active/Passive D.I.</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(13, 'stand', this.innerText)">—</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(13, 'info', this.innerText)">D.I. required</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(13)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(14, 'ch', this.innerText)">15</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(14, 'source', this.innerText)">Vox Gian</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(14, 'mic', this.innerText)">Shure SM58 / Beta 58A</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(14, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(14, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(14)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(15, 'ch', this.innerText)">16</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(15, 'source', this.innerText)">Vox Claudio / Lead</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(15, 'mic', this.innerText)">Shure SM58 / Beta 58A</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(15, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(15, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(15)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(16, 'ch', this.innerText)">17</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(16, 'source', this.innerText)">Vox Ciancia</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(16, 'mic', this.innerText)">Shure SM58 / Beta 58A</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(16, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(16, 'info', this.innerText)">Drums position</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(16)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(17, 'ch', this.innerText)">18</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(17, 'source', this.innerText)">Vox Zorro</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(17, 'mic', this.innerText)">Shure SM58 / Beta 58A</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(17, 'stand', this.innerText)">Tall Boom Stand</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(17, 'info', this.innerText)"></span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(17)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TABELLA CHANNEL LIST (OUTPUT / MONITOR) -->
+      <div class="mt-5">
+        <div class="flex items-center justify-between mb-1.5">
+          <h3 class="text-base font-bold text-black">Channel List (OUTPUT / MONITOR)</h3>
+          <button onclick="addOutputRow()" class="no-print px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 text-xs font-semibold transition">+ Aggiungi Aux</button>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="spp-table">
+            <thead>
+              <tr>
+                <th style="width: 75px;">AUX / OUT</th>
+                <th style="width: 28%;">Position / Musician</th>
+                <th style="width: 24%;">System Type</th>
+                <th>Mix Notes</th>
+                <th class="no-print" style="width: 36px;"></th>
+              </tr>
+            </thead>
+            <tbody id="outputTableBody"><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(0, 'aux', this.innerText)">AUX 1</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(0, 'position', this.innerText)">Front Left — Claudio</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(0, 'system', this.innerText)">Floor Wedge Monitor</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(0, 'notes', this.innerText)">Vox Claudio, Gtr Claudio, Kick/Snare, Keys</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeOutputRow(0)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(1, 'aux', this.innerText)">AUX 2</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(1, 'position', this.innerText)">Front Right — Zorro</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(1, 'system', this.innerText)">Floor Wedge Monitor</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(1, 'notes', this.innerText)">Vox Zorro, Bass, Kick/Snare, Gtr</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeOutputRow(1)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(2, 'aux', this.innerText)">AUX 3</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(2, 'position', this.innerText)">Mid-Right — Gian</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(2, 'system', this.innerText)">Floor Wedge Monitor</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(2, 'notes', this.innerText)">Keys Stereo, Acoustic Gtr, Vox Gian, Gtr</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeOutputRow(2)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr><tr>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(3, 'aux', this.innerText)">AUX 4</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(3, 'position', this.innerText)">Back Center-Left — Ciancia</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(3, 'system', this.innerText)">In-Ear Monitor (IEM)</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(3, 'notes', this.innerText)">XLR Line / Jack Feed to Drummer IEM Pack</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeOutputRow(3)" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        </tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- FOOTER FOGLIO -->
+      <div class="mt-5 pt-2 border-t border-zinc-200 flex justify-between text-[10.5px] text-zinc-500">
+        <span>Venus in Furs — Technical Rider</span>
+        <span>Stage Plot &amp; Channel List (18 Ch Input / 4 Monitor Sends)</span>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // =========================================================================
+    // LIBRERIA ICONE SVG VETTORIALI (STILE STAGEPLOTPRO)
+    // =========================================================================
+    const ICONS = {
+      amp: `
+        <svg width="78" height="44" viewBox="0 0 86 46">
+          <rect x="2" y="6" width="64" height="32" rx="2" fill="#27272a" stroke="#000" stroke-width="1.4"/>
+          <rect x="6" y="10" width="56" height="6" fill="#52525b"/>
+          <rect x="24" y="2" width="20" height="4" rx="1" fill="#18181b" stroke="#52525b" stroke-width="0.9"/>
+          <!-- Asta microfono davanti -->
+          <line x1="77" y1="14" x2="77" y2="36" stroke="#000" stroke-width="1.8"/>
+          <line x1="77" y1="36" x2="67" y2="44" stroke="#000" stroke-width="1.5"/>
+          <line x1="77" y1="36" x2="85" y2="44" stroke="#000" stroke-width="1.5"/>
+          <line x1="62" y1="22" x2="81" y2="12" stroke="#000" stroke-width="1.5"/>
+        </svg>`,
+      drums: `
+        <svg width="144" height="114" viewBox="0 0 160 128">
+          <!-- Rullante -->
+          <ellipse cx="48" cy="68" rx="17" ry="11" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"/>
+          <path d="M31,68 L31,79 A17,11 0 0,0 65,79 L65,68" fill="#d4b483" stroke="#18181b" stroke-width="1.3"/>
+          <!-- Rack Tom -->
+          <ellipse cx="80" cy="46" rx="16" ry="10" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"/>
+          <path d="M64,46 L64,59 A16,10 0 0,0 96,59 L96,46" fill="#c89f65" stroke="#18181b" stroke-width="1.3"/>
+          <!-- Floor Tom -->
+          <ellipse cx="116" cy="64" rx="19" ry="12" fill="#f4f4f5" stroke="#18181b" stroke-width="1.3"/>
+          <path d="M97,64 L97,86 A19,12 0 0,0 135,86 L135,64" fill="#c89f65" stroke="#18181b" stroke-width="1.3"/>
+          <!-- Cassa -->
+          <path d="M56,84 L56,114 A26,16 0 0,0 108,114 L108,84" fill="#b88c52" stroke="#18181b" stroke-width="1.4"/>
+          <ellipse cx="82" cy="114" rx="26" ry="15" fill="#18181b" stroke="#d4d4d8" stroke-width="2"/>
+          <!-- Piatti dorati -->
+          <ellipse cx="22" cy="54" rx="18" ry="8" fill="#d4af37" stroke="#785e10" stroke-width="1.1"/>
+          <line x1="22" y1="54" x2="22" y2="98" stroke="#3f3f46" stroke-width="1.4"/>
+          <ellipse cx="38" cy="22" rx="22" ry="9.5" fill="#e5c14b" stroke="#785e10" stroke-width="1.1"/>
+          <line x1="38" y1="22" x2="44" y2="76" stroke="#3f3f46" stroke-width="1.4"/>
+          <ellipse cx="138" cy="26" rx="24" ry="10" fill="#e5c14b" stroke="#785e10" stroke-width="1.1"/>
+          <line x1="138" y1="26" x2="132" y2="86" stroke="#3f3f46" stroke-width="1.4"/>
+          <ellipse cx="124" cy="78" rx="20" ry="8.5" fill="#d4af37" stroke="#785e10" stroke-width="1.1"/>
+        </svg>`,
+      keys: `
+        <svg width="112" height="32" viewBox="0 0 120 32">
+          <rect x="1" y="1" width="118" height="30" rx="2.5" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.4"/>
+          <rect x="5" y="16" width="110" height="12" fill="#ffffff" stroke="#27272a" stroke-width="0.7"/>
+          <rect x="11" y="16" width="3" height="7" fill="#000"/>
+          <rect x="17" y="16" width="3" height="7" fill="#000"/>
+          <rect x="27" y="16" width="3" height="7" fill="#000"/>
+          <rect x="33" y="16" width="3" height="7" fill="#000"/>
+          <rect x="39" y="16" width="3" height="7" fill="#000"/>
+          <rect x="49" y="16" width="3" height="7" fill="#000"/>
+          <rect x="55" y="16" width="3" height="7" fill="#000"/>
+          <rect x="65" y="16" width="3" height="7" fill="#000"/>
+          <rect x="71" y="16" width="3" height="7" fill="#000"/>
+          <rect x="77" y="16" width="3" height="7" fill="#000"/>
+          <rect x="87" y="16" width="3" height="7" fill="#000"/>
+          <rect x="93" y="16" width="3" height="7" fill="#000"/>
+          <rect x="103" y="16" width="3" height="7" fill="#000"/>
+        </svg>`,
+      sg: `
+        <svg width="52" height="52" viewBox="0 0 56 56">
+          <polygon points="43,4 48,0 53,4 48,9 46,8 30,25 27,22" fill="#18181b"/>
+          <path d="M27,22 C24,18 20,17 17,20 C19,23 18,26 15,27 C10,29 5,32 3,37 C1,42 3,48 8,51 C13,54 20,53 25,49 C29,46 31,41 32,37 C33,34 36,34 38,36 C41,33 40,28 36,26 L30,25 Z" fill="#991b1b" stroke="#000" stroke-width="1.2"/>
+          <path d="M24,26 L31,32 C29,37 25,40 20,41 L17,34 Z" fill="#111111"/>
+        </svg>`,
+      guitar: `
+        <svg width="50" height="50" viewBox="0 0 54 54">
+          <path d="M44,4 L48,0 L52,3 L47,8 L45,7 L29,25 C32,29 33,34 30,39 C27,44 21,45 17,48 C13,51 9,53 5,50 C1,47 0,41 3,36 C6,32 10,31 12,27 C14,23 14,19 18,17 C21,15 24,17 26,20 L42,3 Z" fill="#27272a"/>
+          <circle cx="15" cy="39" r="2.3" fill="#ffffff"/>
+        </svg>`,
+      acoustic: `
+        <svg width="50" height="50" viewBox="0 0 54 54">
+          <path d="M44,4 L48,0 L52,3 L47,8 L45,7 L29,24 C34,28 35,34 32,39 C29,43 26,43 24,46 C22,50 16,54 10,52 C3,50 0,44 2,38 C4,32 9,30 12,27 C14,24 14,20 18,17 C21,15 24,17 26,20 L42,3 Z" fill="#b45309" stroke="#451a03" stroke-width="1.2"/>
+          <circle cx="21" cy="33" r="4.3" fill="#291509"/>
+        </svg>`,
+      mic: `
+        <svg width="20" height="30" viewBox="0 0 20 32">
+          <circle cx="10" cy="7" r="5.5" fill="#52525b" stroke="#000" stroke-width="1.2"/>
+          <polygon points="7,12 13,12 11.5,30 8.5,30" fill="#18181b"/>
+        </svg>`,
+      monitor: `
+        <svg width="68" height="34" viewBox="0 0 72 36">
+          <rect x="1" y="1" width="70" height="34" fill="#ffffff" stroke="#000" stroke-width="1.5"/>
+          <rect x="4" y="4" width="64" height="28" fill="none" stroke="#71717a" stroke-width="0.8"/>
+          <text x="36" y="21.5" fill="#000" font-size="9" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">MONITOR</text>
+        </svg>`,
+      iem: `
+        <svg width="54" height="28" viewBox="0 0 56 28">
+          <rect x="1" y="1" width="54" height="26" rx="3" fill="#18181b" stroke="#000" stroke-width="1.3"/>
+          <text x="28" y="17.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">IEM</text>
+        </svg>`,
+      di: `
+        <svg width="30" height="20" viewBox="0 0 32 20">
+          <rect x="1" y="1" width="30" height="18" fill="#18181b" stroke="#000" stroke-width="1"/>
+          <text x="16" y="13.5" fill="#fff" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Arial, sans-serif">D.I.</text>
+        </svg>`,
+      power: `
+        <svg width="18" height="24" viewBox="0 0 20 26">
+          <polygon points="11,0 1,14 9,14 5,26 19,10 11,10" fill="#000000"/>
+        </svg>`
+    };
+
+    // =========================================================================
+    // CONFIGURAZIONE INIZIALE "VENUS IN FURS"
+    // =========================================================================
+    const DEFAULT_STATE = {
+      title: "VENUS IN FURS — STAGE PLOT & CHANNEL LIST",
+      subtitle: "Technical Rider • Vista dal Pubblico • 18 Ch Input / 4 Aux Monitor Sends",
+      stageItems: [
+        // BACK ROW (Left to Right)
+        { id: "st_1", type: "power", label: "", x: 6, y: 12 },
+        { id: "st_2", type: "amp", label: "AMPLI GTR CLAUDIO", x: 12, y: 18 },
+        { id: "st_3", type: "drums", label: "DRUMS (CIANCIA)", x: 35, y: 20 },
+        { id: "st_4", type: "mic", label: "Vox Ciancia", x: 44.5, y: 21 },
+        { id: "st_5", type: "iem", label: "IEM (AUX 4)", x: 50.5, y: 12 },
+        { id: "st_6", type: "power", label: "", x: 55.5, y: 12 },
+        { id: "st_7", type: "amp", label: "AMPLI GTR GIAN", x: 66, y: 18 },
+        { id: "st_8", type: "power", label: "", x: 72, y: 12 },
+        { id: "st_9", type: "amp", label: "AMPLI BASS ZORRO", x: 87, y: 18 },
+        { id: "st_10", type: "power", label: "", x: 93, y: 12 },
+
+        // MID-RIGHT (GIAN: Keys Stereo + Electric + Acoustic + Mic + Monitor)
+        { id: "st_11", type: "keys", label: "KEYS (STEREO)", x: 58, y: 44 },
+        { id: "st_12", type: "power", label: "", x: 50.5, y: 43 },
+        { id: "st_13", type: "di", label: "D.I. L", x: 55.5, y: 53 },
+        { id: "st_14", type: "di", label: "D.I. R", x: 60.5, y: 53 },
+        { id: "st_15", type: "guitar", label: "GIAN (Vox / Gtr / Keys)", x: 68.5, y: 47 },
+        { id: "st_16", type: "acoustic", label: "", x: 74, y: 46 },
+        { id: "st_17", type: "di", label: "D.I. AC", x: 78.5, y: 52 },
+        { id: "st_18", type: "mic", label: "", x: 71.5, y: 41 },
+        { id: "st_19", type: "monitor", label: "MON 3 (GIAN)", x: 70, y: 63 },
+
+        // FRONT LEFT (CLAUDIO: Gibson SG + Mic + Monitor + Power)
+        { id: "st_20", type: "sg", label: "CLAUDIO (Lead Vox / Gtr)", x: 14, y: 68 },
+        { id: "st_21", type: "mic", label: "", x: 20, y: 66 },
+        { id: "st_22", type: "monitor", label: "MON 1 (CLAUDIO)", x: 14, y: 83 },
+        { id: "st_23", type: "power", label: "", x: 8, y: 83 },
+
+        // FRONT RIGHT (ZORRO: Bass + Mic + Monitor + Power)
+        { id: "st_24", type: "guitar", label: "ZORRO (Bass / Vox)", x: 86, y: 68 },
+        { id: "st_25", type: "mic", label: "", x: 80, y: 66 },
+        { id: "st_26", type: "monitor", label: "MON 2 (ZORRO)", x: 84, y: 83 },
+        { id: "st_27", type: "power", label: "", x: 90, y: 83 }
+      ],
+      inputs: [
+        { ch: "01", source: "Kick", mic: "Beyerdynamic TG D70d / Beta 52", stand: "Short Mic Stand", info: "" },
+        { ch: "02", source: "Snare Top", mic: "Shure SM57", stand: "Short Stand / Clip", info: "" },
+        { ch: "03", source: "Snare Bottom", mic: "Shure SM57", stand: "Short Stand / Clip", info: "Phase Invert (Ø)" },
+        { ch: "04", source: "Rack Tom", mic: "Sennheiser e604", stand: "Drum Clip", info: "" },
+        { ch: "05", source: "Overhead L", mic: "Rode NT5", stand: "Tall Boom Stand", info: "+48V Phantom" },
+        { ch: "06", source: "Overhead R", mic: "Rode NT5", stand: "Tall Boom Stand", info: "+48V Phantom" },
+        { ch: "07", source: "Floor Tom", mic: "Sennheiser e604", stand: "Drum Clip", info: "" },
+        { ch: "08", source: "Hi-Hat", mic: "Rode NT5 / SM57", stand: "Medium/Tall Stand", info: "+48V (if condenser)" },
+        { ch: "09", source: "Bass Amp (Zorro)", mic: "Dynamic Mic (MD421 / Beta 52 / SM57)", stand: "Short Mic Stand", info: "No D.I. — 220V Power" },
+        { ch: "10", source: "Gtr Amp (Claudio)", mic: "Shure SM57", stand: "Short Mic Stand", info: "220V Power" },
+        { ch: "11", source: "Gtr Amp (Gian)", mic: "Shure SM57 / MD421", stand: "Short Mic Stand", info: "220V Power" },
+        { ch: "12", source: "Keys L (Gian)", mic: "Active/Passive D.I.", stand: "—", info: "Stereo L — 220V Power" },
+        { ch: "13", source: "Keys R (Gian)", mic: "Active/Passive D.I.", stand: "—", info: "Stereo R" },
+        { ch: "14", source: "Acoustic Gtr (Gian)", mic: "Active/Passive D.I.", stand: "—", info: "D.I. required" },
+        { ch: "15", source: "Vox Gian", mic: "Shure SM58 / Beta 58A", stand: "Tall Boom Stand", info: "" },
+        { ch: "16", source: "Vox Claudio / Lead", mic: "Shure SM58 / Beta 58A", stand: "Tall Boom Stand", info: "" },
+        { ch: "17", source: "Vox Ciancia", mic: "Shure SM58 / Beta 58A", stand: "Tall Boom Stand", info: "Drums position" },
+        { ch: "18", source: "Vox Zorro", mic: "Shure SM58 / Beta 58A", stand: "Tall Boom Stand", info: "" }
+      ],
+      outputs: [
+        { aux: "AUX 1", position: "Front Left — Claudio", system: "Floor Wedge Monitor", notes: "Vox Claudio, Gtr Claudio, Kick/Snare, Keys" },
+        { aux: "AUX 2", position: "Front Right — Zorro", system: "Floor Wedge Monitor", notes: "Vox Zorro, Bass, Kick/Snare, Gtr" },
+        { aux: "AUX 3", position: "Mid-Right — Gian", system: "Floor Wedge Monitor", notes: "Keys Stereo, Acoustic Gtr, Vox Gian, Gtr" },
+        { aux: "AUX 4", position: "Back Center-Left — Ciancia", system: "In-Ear Monitor (IEM)", notes: "XLR Line / Jack Feed to Drummer IEM Pack" }
+      ]
+    };
+
+    const STORAGE_KEY = "venus_in_furs_stageplot_v1";
+    let appState = {"title":"VENUS IN FURS — STAGE PLOT & CHANNEL LIST","subtitle":"Technical Rider • Vista dal Pubblico • 18 Ch Input / 4 Aux Monitor Sends","stageItems":[{"id":"st_1","type":"power","label":"","x":6,"y":12},{"id":"st_2","type":"amp","label":"AMPLI GTR CLAUDIO","x":12,"y":18},{"id":"st_3","type":"drums","label":"DRUMS (CIANCIA)","x":35,"y":20},{"id":"st_4","type":"mic","label":"Vox Ciancia","x":44.5,"y":21},{"id":"st_5","type":"iem","label":"IEM (AUX 4)","x":50.5,"y":12},{"id":"st_6","type":"power","label":"","x":55.5,"y":12},{"id":"st_7","type":"amp","label":"AMPLI GTR GIAN","x":66,"y":18},{"id":"st_8","type":"power","label":"","x":72,"y":12},{"id":"st_9","type":"amp","label":"AMPLI BASS ZORRO","x":87,"y":18},{"id":"st_10","type":"power","label":"","x":93,"y":12},{"id":"st_11","type":"keys","label":"KEYS (STEREO)","x":58,"y":44},{"id":"st_12","type":"power","label":"","x":50.5,"y":43},{"id":"st_13","type":"di","label":"D.I. L","x":55.5,"y":53},{"id":"st_14","type":"di","label":"D.I. R","x":60.5,"y":53},{"id":"st_15","type":"guitar","label":"GIAN (Vox / Gtr / Keys)","x":68.5,"y":47},{"id":"st_16","type":"acoustic","label":"","x":74,"y":46},{"id":"st_17","type":"di","label":"D.I. AC","x":78.5,"y":52},{"id":"st_18","type":"mic","label":"","x":71.5,"y":41},{"id":"st_19","type":"monitor","label":"MON 3 (GIAN)","x":70,"y":63},{"id":"st_20","type":"sg","label":"CLAUDIO (Lead Vox / Gtr)","x":14,"y":68},{"id":"st_21","type":"mic","label":"","x":20,"y":66},{"id":"st_22","type":"monitor","label":"MON 1 (CLAUDIO)","x":14,"y":83},{"id":"st_23","type":"power","label":"","x":8,"y":83},{"id":"st_24","type":"guitar","label":"ZORRO (Bass / Vox)","x":86,"y":68},{"id":"st_25","type":"mic","label":"","x":80,"y":66},{"id":"st_26","type":"monitor","label":"MON 2 (ZORRO)","x":84,"y":83},{"id":"st_27","type":"power","label":"","x":90,"y":83}],"inputs":[{"ch":"01","source":"Kick","mic":"Beyerdynamic TG D70d / Beta 52","stand":"Short Mic Stand","info":""},{"ch":"02","source":"Snare Top","mic":"Shure SM57","stand":"Short Stand / Clip","info":""},{"ch":"03","source":"Snare Bottom","mic":"Shure SM57","stand":"Short Stand / Clip","info":"Phase Invert (Ø)"},{"ch":"04","source":"Rack Tom","mic":"Sennheiser e604","stand":"Drum Clip","info":""},{"ch":"05","source":"Overhead L","mic":"Rode NT5","stand":"Tall Boom Stand","info":"+48V Phantom"},{"ch":"06","source":"Overhead R","mic":"Rode NT5","stand":"Tall Boom Stand","info":"+48V Phantom"},{"ch":"07","source":"Floor Tom","mic":"Sennheiser e604","stand":"Drum Clip","info":""},{"ch":"08","source":"Hi-Hat","mic":"Rode NT5 / SM57","stand":"Medium/Tall Stand","info":"+48V (if condenser)"},{"ch":"09","source":"Bass Amp (Zorro)","mic":"Dynamic Mic (MD421 / Beta 52 / SM57)","stand":"Short Mic Stand","info":"No D.I. — 220V Power"},{"ch":"10","source":"Gtr Amp (Claudio)","mic":"Shure SM57","stand":"Short Mic Stand","info":"220V Power"},{"ch":"11","source":"Gtr Amp (Gian)","mic":"Shure SM57 / MD421","stand":"Short Mic Stand","info":"220V Power"},{"ch":"12","source":"Keys L (Gian)","mic":"Active/Passive D.I.","stand":"—","info":"Stereo L — 220V Power"},{"ch":"13","source":"Keys R (Gian)","mic":"Active/Passive D.I.","stand":"—","info":"Stereo R"},{"ch":"14","source":"Acoustic Gtr (Gian)","mic":"Active/Passive D.I.","stand":"—","info":"D.I. required"},{"ch":"15","source":"Vox Gian","mic":"Shure SM58 / Beta 58A","stand":"Tall Boom Stand","info":""},{"ch":"16","source":"Vox Claudio / Lead","mic":"Shure SM58 / Beta 58A","stand":"Tall Boom Stand","info":""},{"ch":"17","source":"Vox Ciancia","mic":"Shure SM58 / Beta 58A","stand":"Tall Boom Stand","info":"Drums position"},{"ch":"18","source":"Vox Zorro","mic":"Shure SM58 / Beta 58A","stand":"Tall Boom Stand","info":""}],"outputs":[{"aux":"AUX 1","position":"Front Left — Claudio","system":"Floor Wedge Monitor","notes":"Vox Claudio, Gtr Claudio, Kick/Snare, Keys"},{"aux":"AUX 2","position":"Front Right — Zorro","system":"Floor Wedge Monitor","notes":"Vox Zorro, Bass, Kick/Snare, Gtr"},{"aux":"AUX 3","position":"Mid-Right — Gian","system":"Floor Wedge Monitor","notes":"Keys Stereo, Acoustic Gtr, Vox Gian, Gtr"},{"aux":"AUX 4","position":"Back Center-Left — Ciancia","system":"In-Ear Monitor (IEM)","notes":"XLR Line / Jack Feed to Drummer IEM Pack"}]};
+    let selectedId = null;
+    let draggingItem = null;
+
+    function loadState() {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) return JSON.parse(saved);
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(DEFAULT_STATE));
+    }
+
+    function saveState() {
+      try {
+        appState.title = document.getElementById("riderTitle").innerText;
+        appState.subtitle = document.getElementById("riderSubtitle").innerText;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (e) {}
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.remove("hidden");
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
+    }
+
+    // =========================================================================
+    // RENDERING PALCO INTERATTIVO & DRAG-AND-DROP
+    // =========================================================================
+    function renderStage() {
+      const canvas = document.getElementById("stageCanvas");
+      // Rimuovi solo gli stage-item esistenti mantenendo le etichette di orientamento
+      canvas.querySelectorAll(".stage-item").forEach(el => el.remove());
+
+      appState.stageItems.forEach(item => {
+        const el = document.createElement("div");
+        el.className = "stage-item" + (item.id === selectedId ? " selected" : "");
+        el.style.left = item.x + "%";
+        el.style.top = item.y + "%";
+        el.dataset.id = item.id;
+
+        el.innerHTML = `
+          <div class="pointer-events-none">${ICONS[item.type] || ICONS.mic}</div>
+          ${item.label ? `<div class="stage-label">${escapeHtml(item.label)}</div>` : ""}
+        `;
+
+        // Selezione e inizio trascinamento (Mouse + Touch)
+        el.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          selectItem(item.id);
+          draggingItem = {
+            id: item.id,
+            el: el,
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: item.x,
+            origY: item.y
+          };
+          el.setPointerCapture(e.pointerId);
+        });
+
+        el.addEventListener("pointermove", (e) => {
+          if (!draggingItem || draggingItem.id !== item.id) return;
+          const rect = canvas.getBoundingClientRect();
+          const dxPct = ((e.clientX - draggingItem.startX) / rect.width) * 100;
+          const dyPct = ((e.clientY - draggingItem.startY) / rect.height) * 100;
+
+          item.x = Math.max(3, Math.min(97, +(draggingItem.origX + dxPct).toFixed(2)));
+          item.y = Math.max(5, Math.min(93, +(draggingItem.origY + dyPct).toFixed(2)));
+
+          el.style.left = item.x + "%";
+          el.style.top = item.y + "%";
+        });
+
+        el.addEventListener("pointerup", (e) => {
+          if (draggingItem && draggingItem.id === item.id) {
+            draggingItem = null;
+            saveState();
+          }
+        });
+
+        // Doppio clic per rinominare rapidamente
+        el.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          selectItem(item.id);
+          const inp = document.getElementById("selectedLabelInput");
+          inp.focus();
+          inp.select();
+        });
+
+        canvas.appendChild(el);
+      });
+    }
+
+    function selectItem(id) {
+      selectedId = id;
+      const item = appState.stageItems.find(i => i.id === id);
+      const bar = document.getElementById("selectionBar");
+      const inp = document.getElementById("selectedLabelInput");
+
+      if (item) {
+        bar.classList.remove("hidden");
+        inp.value = item.label || "";
+      } else {
+        bar.classList.add("hidden");
+      }
+
+      document.querySelectorAll(".stage-item").forEach(el => {
+        el.classList.toggle("selected", el.dataset.id === id);
+      });
+    }
+
+    function deselectAll(e) {
+      if (e && e.target.id !== "stageCanvas") return;
+      selectedId = null;
+      document.getElementById("selectionBar").classList.add("hidden");
+      document.querySelectorAll(".stage-item").forEach(el => el.classList.remove("selected"));
+    }
+
+    function updateSelectedLabel(newLabel) {
+      if (!selectedId) return;
+      const item = appState.stageItems.find(i => i.id === selectedId);
+      if (item) {
+        item.label = newLabel;
+        renderStage();
+        saveState();
+      }
+    }
+
+    function deleteSelectedItem() {
+      if (!selectedId) return;
+      appState.stageItems = appState.stageItems.filter(i => i.id !== selectedId);
+      selectedId = null;
+      document.getElementById("selectionBar").classList.add("hidden");
+      renderStage();
+      saveState();
+      showToast("Elemento rimosso dal palco");
+    }
+
+    function addStageItem(type, defaultLabel) {
+      const newItem = {
+        id: "st_" + Date.now(),
+        type: type,
+        label: defaultLabel,
+        x: 50,
+        y: 50
+      };
+      appState.stageItems.push(newItem);
+      selectedId = newItem.id;
+      renderStage();
+      selectItem(newItem.id);
+      saveState();
+      showToast("Elemento aggiunto al centro del palco");
+    }
+
+    // Cancella con tasto Canc/Backspace quando non si sta scrivendo in un input
+    document.addEventListener("keydown", (e) => {
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+        const active = document.activeElement;
+        if (active && (active.tagName === "INPUT" || active.isContentEditable)) return;
+        e.preventDefault();
+        deleteSelectedItem();
+      }
+    });
+
+    // =========================================================================
+    // RENDERING TABELLE INPUT & OUTPUT MODIFICABILI
+    // =========================================================================
+    function renderTables() {
+      document.getElementById("riderTitle").innerText = appState.title;
+      document.getElementById("riderSubtitle").innerText = appState.subtitle;
+
+      const inBody = document.getElementById("inputTableBody");
+      inBody.innerHTML = "";
+      appState.inputs.forEach((row, idx) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(${idx}, 'ch', this.innerText)">${escapeHtml(row.ch)}</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateInput(${idx}, 'source', this.innerText)">${escapeHtml(row.source)}</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(${idx}, 'mic', this.innerText)">${escapeHtml(row.mic)}</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(${idx}, 'stand', this.innerText)">${escapeHtml(row.stand)}</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateInput(${idx}, 'info', this.innerText)">${escapeHtml(row.info)}</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeInputRow(${idx})" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        `;
+        inBody.appendChild(tr);
+      });
+
+      const outBody = document.getElementById("outputTableBody");
+      outBody.innerHTML = "";
+      appState.outputs.forEach((row, idx) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(${idx}, 'aux', this.innerText)">${escapeHtml(row.aux)}</span></td>
+          <td class="font-semibold"><span class="editable-cell" contenteditable="true" onblur="updateOutput(${idx}, 'position', this.innerText)">${escapeHtml(row.position)}</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(${idx}, 'system', this.innerText)">${escapeHtml(row.system)}</span></td>
+          <td><span class="editable-cell" contenteditable="true" onblur="updateOutput(${idx}, 'notes', this.innerText)">${escapeHtml(row.notes)}</span></td>
+          <td class="no-print text-center">
+            <button onclick="removeOutputRow(${idx})" class="text-zinc-400 hover:text-red-600 font-bold text-xs px-1" title="Elimina riga">✕</button>
+          </td>
+        `;
+        outBody.appendChild(tr);
+      });
+    }
+
+    function updateInput(idx, field, val) {
+      appState.inputs[idx][field] = val.trim();
+      saveState();
+    }
+
+    function addInputRow() {
+      const nextNum = String(appState.inputs.length + 1).padStart(2, "0");
+      appState.inputs.push({ ch: nextNum, source: "New Channel", mic: "SM58 / DI", stand: "Boom Stand", info: "" });
+      renderTables();
+      saveState();
+    }
+
+    function removeInputRow(idx) {
+      appState.inputs.splice(idx, 1);
+      renderTables();
+      saveState();
+    }
+
+    function updateOutput(idx, field, val) {
+      appState.outputs[idx][field] = val.trim();
+      saveState();
+    }
+
+    function addOutputRow() {
+      const nextAux = "AUX " + (appState.outputs.length + 1);
+      appState.outputs.push({ aux: nextAux, position: "Stage Position", system: "Floor Wedge Monitor", notes: "Mix notes" });
+      renderTables();
+      saveState();
+    }
+
+    function removeOutputRow(idx) {
+      appState.outputs.splice(idx, 1);
+      renderTables();
+      saveState();
+    }
+
+    // =========================================================================
+    // ESPORTAZIONE / IMPORTAZIONE / RIPRISTINO
+    // =========================================================================
+    function resetToDefault() {
+      appState = JSON.parse(JSON.stringify(DEFAULT_STATE));
+      selectedId = null;
+      document.getElementById("selectionBar").classList.add("hidden");
+      renderStage();
+      renderTables();
+      saveState();
+      showToast("Configurazione Venus in Furs ripristinata");
+    }
+
+    function exportJSON() {
+      saveState();
+      const blob = new Blob([JSON.stringify(appState, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Venus_In_Furs_StagePlot.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("File JSON esportato");
+    }
+
+    function importJSON(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          if (parsed && parsed.stageItems && parsed.inputs && parsed.outputs) {
+            appState = parsed;
+            renderStage();
+            renderTables();
+            saveState();
+            showToast("Progetto caricato con successo");
+          }
+        } catch (err) {
+          showToast("Errore nel formato del file JSON");
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function downloadStandaloneHTML() {
+      saveState();
+      // Incorpora lo stato corrente direttamente nel codice sorgente HTML scaricato
+      let htmlContent = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+      const stateJson = JSON.stringify(appState);
+      htmlContent = htmlContent.replace(
+        /let appState = loadState\(\);/,
+        `let appState = ${stateJson};`
+      );
+      const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Venus_In_Furs_Stage_Plot_Interattivo.html";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("App HTML salvata con le tue ultime modifiche");
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // Avvio iniziale
+    window.addEventListener("DOMContentLoaded", () => {
+      renderStage();
+      renderTables();
+    });
+  </script>
+
+</body></html>
